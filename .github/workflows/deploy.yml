@@ -5,14 +5,16 @@
 # repository: its secrets, its variables and its "production" environment.
 #
 # Steps: build the image, check it, publish it on Docker Hub, deploy only this
-# service on the production server, then wait for the new container (health
-# URL of a backend, or page URL of a frontend) and roll back to the previous
-# image if it does not answer.
+# service on the production server, then check the public route (health URL of
+# a backend, or page URL of a frontend).
 #
-# Until the server restructuring, it connects with the shared SSH secrets
-# (AWS_HOST, AWS_USERNAME, VARIAMOS_AWS_PEM). At the cutover, only this file
-# changes: one deploy key per repository, and a forced "deploy <service>"
-# command on the server.
+# v2: one SSH call with the deploy key of the calling repository. On the
+# server, that key can only run "sudo /opt/variamos/bin/deploy SERVICE"
+# (forced command, repository variamos_server): it keeps the image in service,
+# recreates this service only, waits until it is healthy and otherwise puts the
+# previous image back. The rollback is the one of bin/deploy: this workflow has
+# no rollback step. The account comes from a variable, not a secret, so that
+# GitHub does not mask it in the logs.
 name: deploy
 
 on:
@@ -54,7 +56,10 @@ on:
         type: string
         default: ''
       health-url:
-        description: Health URL of the service. Empty means no health check and no automatic rollback.
+        description: >-
+          Health URL of the service, checked through nginx after the deployment.
+          Empty means no public check (bin/deploy still waits for a healthy
+          container and rolls back otherwise).
         type: string
         default: ''
       health-name:
@@ -67,7 +72,7 @@ on:
           The deployment waits for this page to be the one built by this run
           (Last-Modified after the build start) and for its main script to
           load (Create React App static/js/main.*.js or Vite assets/*.js), and
-          otherwise rolls back. Not used with health-url.
+          otherwise fails. Not used with health-url.
         type: string
         default: ''
 
@@ -78,8 +83,8 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: production
-    # One deployment at a time per repository: the rollback puts back the
-    # image that was in service before this run.
+    # One deployment at a time per repository (bin/deploy also holds a lock
+    # on the server).
     concurrency:
       group: deploy-${{ github.repository }}
       cancel-in-progress: false
@@ -204,24 +209,59 @@ jobs:
       - name: Record the deployment start
         run: echo "DEPLOY_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
+      # One SSH call. The deploy key of the calling repository (secret
+      # VARIAMOS_AWS_PEM of its "production" environment) can only run
+      # "deploy SERVICE" on the server, whatever is sent: bin/deploy pulls the
+      # image, recreates this service only, waits until it is healthy and
+      # otherwise puts the previous image back. Its output (names only) is
+      # shown here.
       - name: Deploy the service on the server
-        uses: appleboy/ssh-action@c4f70287fc37c43b14b30b407224bbbc8e8c6327 # master of 2026-08-16: v1.2.5 plus the drone-ssh checksum check
-        with:
-          host: ${{ secrets.AWS_HOST }}
-          username: ${{ secrets.AWS_USERNAME }}
-          key: ${{ secrets.VARIAMOS_AWS_PEM }}
-          script: |
-            set -e
-            compose() { docker compose --env-file .env.aws.develop -f docker-compose-aws-develop-nginx.yml "$@"; }
-            # Keep the image in service: the rollback step puts it back
-            previous=$(docker inspect -f '{{.Image}}' "$(compose ps -q ${{ inputs.service }})" 2>/dev/null || true)
-            if [ -n "$previous" ]; then docker tag "$previous" ${{ inputs.service }}:rollback; fi
-            compose pull ${{ inputs.service }}
-            compose up -d ${{ inputs.service }}
-            docker image prune -f
+        env:
+          SSH_HOST: ${{ secrets.AWS_HOST }}
+          SSH_KEY: ${{ secrets.VARIAMOS_AWS_PEM }}
+          # A variable, not a secret: GitHub masks every secret value in the
+          # logs, and a secret worth "deploy" hid that word everywhere
+          SSH_USER: ${{ vars.VARIAMOS_DEPLOY_USER || 'deploy' }}
+          # Public host key of the server ("type key", one per line)
+          SSH_HOST_KEY: ${{ vars.VARIAMOS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -uo pipefail
+          if [[ ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "::error::VARIAMOS_DEPLOY_USER must match [a-z_][a-z0-9_-]*"; exit 1
+          fi
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_KEY" ]; then
+            echo "::error::secrets AWS_HOST and VARIAMOS_AWS_PEM are required (environment production)"; exit 1
+          fi
+          if [ -z "$SSH_HOST_KEY" ]; then
+            echo "::error::variable VARIAMOS_SSH_KNOWN_HOSTS (host key of the server) is not set"; exit 1
+          fi
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$d/key"
+          chmod 600 "$d/key"
+          # The host key is checked, under an alias: no address in the file
+          while IFS= read -r line; do
+            if [ -n "${line// }" ]; then printf 'variamos-production %s\n' "$line"; fi
+          done <<<"$SSH_HOST_KEY" > "$d/known_hosts"
+          echo "Deploying $SERVICE as $SSH_USER"
+          # Empty input, closed at once: bin/deploy reads its values on standard
+          # input and would wait for them otherwise (ADR-0087 of the project)
+          rc=0
+          ssh -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o ConnectTimeout=30 -o ServerAliveInterval=30 \
+            -o HostKeyAlias=variamos-production \
+            -o UserKnownHostsFile="$d/known_hosts" -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" sudo /opt/variamos/bin/deploy "$SERVICE" </dev/null || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::error::bin/deploy failed (its line above says why); when the new version was not healthy, it put the previous image back" ;;
+            2) echo "::error::bin/deploy refused to deploy $SERVICE: nothing changed on the server" ;;
+            255) echo "::error::the SSH connection failed (deploy key, host key or address): nothing changed on the server" ;;
+            *) echo "::error::bin/deploy ended with code $rc" ;;
+          esac
+          exit "$rc"
 
       - name: Check the deployed service answers
-        id: health
         if: inputs.health-url != ''
         env:
           HEALTH_URL: ${{ inputs.health-url }}
@@ -237,7 +277,7 @@ jobs:
               exit 0
             fi
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::$SERVICE_NAME did not answer UP from the new container within 5 minutes"
+              echo "::error::$SERVICE_NAME did not answer UP from the new container through nginx within 5 minutes; bin/deploy found the container healthy, so nothing is rolled back: look at nginx and the route first"
               echo "Last answer: $(echo "$body" | head -c 500)"
               exit 1
             fi
@@ -245,7 +285,6 @@ jobs:
           done
 
       - name: Check the deployed page answers
-        id: page
         if: inputs.page-url != ''
         env:
           PAGE_URL: ${{ inputs.page-url }}
@@ -269,57 +308,8 @@ jobs:
               exit 0
             fi
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::Within 5 minutes, $problem"
+              echo "::error::Within 5 minutes, $problem; bin/deploy found the container running, so nothing is rolled back: look at nginx and the route first"
               exit 1
             fi
             sleep 10
           done
-
-      - name: Roll back to the previous image
-        id: rollback
-        if: failure() && (steps.health.outcome == 'failure' || steps.page.outcome == 'failure')
-        uses: appleboy/ssh-action@c4f70287fc37c43b14b30b407224bbbc8e8c6327 # master of 2026-08-16: v1.2.5 plus the drone-ssh checksum check
-        with:
-          host: ${{ secrets.AWS_HOST }}
-          username: ${{ secrets.AWS_USERNAME }}
-          key: ${{ secrets.VARIAMOS_AWS_PEM }}
-          script: |
-            set -e
-            compose() { docker compose --env-file .env.aws.develop -f docker-compose-aws-develop-nginx.yml "$@"; }
-            container=$(compose ps -a -q ${{ inputs.service }})
-            if ! docker image inspect ${{ inputs.service }}:rollback >/dev/null 2>&1; then
-              echo "No previous image kept: nothing to roll back to"
-              exit 1
-            fi
-            if [ "$(docker inspect -f '{{.Image}}' "$container")" = "$(docker image inspect -f '{{.Id}}' ${{ inputs.service }}:rollback)" ]; then
-              echo "The service still runs the previous image: nothing was rolled back"
-              exit 1
-            fi
-            docker tag ${{ inputs.service }}:rollback "$(docker inspect -f '{{.Config.Image}}' "$container")"
-            compose up -d --force-recreate --pull never ${{ inputs.service }}
-            echo "Rolled back to the previous image"
-
-      - name: Check the rolled back service answers
-        if: failure() && steps.rollback.outcome == 'success'
-        env:
-          HEALTH_URL: ${{ inputs.health-url }}
-          SERVICE_NAME: ${{ inputs.health-name || inputs.service }}
-          PAGE_URL: ${{ inputs.page-url }}
-        run: |
-          answers() {
-            if [ -n "$HEALTH_URL" ]; then
-              curl -sS --max-time 10 "$HEALTH_URL" | jq -e --arg name "$SERVICE_NAME" \
-                '.serviceName == $name and .status == "UP"' >/dev/null 2>&1
-            else
-              curl -sf --max-time 10 -o /dev/null "$PAGE_URL"
-            fi
-          }
-          deadline=$(( $(date +%s) + 300 ))
-          until answers; do
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::$SERVICE_NAME does not answer UP after the rollback either"
-              exit 1
-            fi
-            sleep 10
-          done
-          echo "::warning::$SERVICE_NAME was rolled back to the previous image and answers UP"
