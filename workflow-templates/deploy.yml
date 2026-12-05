@@ -22,9 +22,11 @@ jobs:
       # Optional: public health check through nginx
       # health-url: https://app.variamos.com/CHANGE_ME/health
       # health-name: CHANGE_ME
-    # Only the secrets the workflow reads; the deploy key comes from the
-    # production environment of the repository
+    # Only the secrets the workflow reads. The deploy key lives in the
+    # production environment and is passed by name all the same: not passed,
+    # it is empty in the shared workflow
     secrets:
       ACRUSERNAME_DOKCERHUB: ${{ secrets.ACRUSERNAME_DOKCERHUB }}
       ACRUSERPASSWORD_DOKCERHUB: ${{ secrets.ACRUSERPASSWORD_DOKCERHUB }}
       AWS_HOST: ${{ secrets.AWS_HOST }}
+      VARIAMOS_AWS_PEM: ${{ secrets.VARIAMOS_AWS_PEM }}
