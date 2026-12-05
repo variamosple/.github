@@ -34,13 +34,16 @@ jobs:
       ACRUSERNAME_DOKCERHUB: ${{ secrets.ACRUSERNAME_DOKCERHUB }}
       ACRUSERPASSWORD_DOKCERHUB: ${{ secrets.ACRUSERPASSWORD_DOKCERHUB }}
       AWS_HOST: ${{ secrets.AWS_HOST }}
+      VARIAMOS_AWS_PEM: ${{ secrets.VARIAMOS_AWS_PEM }}
 ```
 
-Pass these three secrets by name rather than `secrets: inherit`, which gives
+Pass these four secrets by name rather than `secrets: inherit`, which gives
 the workflow every secret of the repository and of the organization. The
-deploy key is not passed: the workflow reads it from the `production`
-environment of the repository. Name the workflow by its commit rather than by
-a tag, which can be moved.
+deploy key exists only in the `production` environment of the repository; it
+is passed by name all the same, and the job of this workflow, which sets that
+environment, gets its value. Not passed, it is an empty string and the
+deployment stops before the server. Name the workflow by its commit rather
+than by a tag, which can be moved.
 
 The workflow runs in the context of the calling repository: it reads that
 repository's secrets and variables, and its `production` environment (created
@@ -100,8 +103,8 @@ Example for a frontend that reads its settings at build time:
 
 Read from the calling repository, its `production` environment or the
 organization. Since v2.1, the secrets are declared in `workflow_call`: the
-caller passes `ACRUSERNAME_DOKCERHUB`, `ACRUSERPASSWORD_DOKCERHUB` and
-`AWS_HOST` by name; `VARIAMOS_AWS_PEM` comes from the environment.
+caller passes `ACRUSERNAME_DOKCERHUB`, `ACRUSERPASSWORD_DOKCERHUB`,
+`AWS_HOST` and `VARIAMOS_AWS_PEM` by name (the last one from its environment).
 
 - `vars.ACR_DOKCERHUB`, `secrets.ACRUSERNAME_DOKCERHUB`,
   `secrets.ACRUSERPASSWORD_DOKCERHUB`: Docker Hub;
@@ -132,7 +135,7 @@ The inputs are the same. A caller moves from `v1` to `v2` by changing
 repository uses it.
 
 A caller moves from `v2` to `v2.1` by naming its commit and passing the
-three secrets by name; a caller that keeps `secrets: inherit` works with both.
+four secrets by name; a caller that keeps `secrets: inherit` works with both.
 `v2` is not moved: since `v2.1`, a compatible change gets a new minor tag
 rather than moving an existing one, so that a tag always names the same code.
 Before `v2.1`, a compatible change of `v2` was first tried from one

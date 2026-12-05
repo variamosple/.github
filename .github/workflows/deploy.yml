@@ -93,9 +93,10 @@ on:
         required: true
       VARIAMOS_AWS_PEM:
         description: >-
-          Deploy key of the calling repository. Not passed: it is read from
-          the "production" environment of the repository, which GitHub uses
-          before any value passed by the caller.
+          Deploy key of the calling repository, kept in its "production"
+          environment. The caller passes it by name all the same: this job
+          sets that environment and gets its value. Not passed, it is an
+          empty string, without error.
         required: false
 
 permissions:
