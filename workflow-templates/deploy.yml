@@ -11,7 +11,9 @@ on:
 
 jobs:
   deploy:
-    uses: variamosple/.github/.github/workflows/deploy.yml@v2
+    # Better: the commit of the tag v2.1 instead of the tag, which can move
+    # (git ls-remote https://github.com/variamosple/.github v2.1)
+    uses: variamosple/.github/.github/workflows/deploy.yml@v2.1
     with:
       # Image name on Docker Hub, without registry, account or tag
       image: CHANGE_ME
@@ -20,4 +22,9 @@ jobs:
       # Optional: public health check through nginx
       # health-url: https://app.variamos.com/CHANGE_ME/health
       # health-name: CHANGE_ME
-    secrets: inherit
+    # Only the secrets the workflow reads; the deploy key comes from the
+    # production environment of the repository
+    secrets:
+      ACRUSERNAME_DOKCERHUB: ${{ secrets.ACRUSERNAME_DOKCERHUB }}
+      ACRUSERPASSWORD_DOKCERHUB: ${{ secrets.ACRUSERPASSWORD_DOKCERHUB }}
+      AWS_HOST: ${{ secrets.AWS_HOST }}

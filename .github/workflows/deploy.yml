@@ -15,6 +15,9 @@
 # previous image back. The rollback is the one of bin/deploy: this workflow has
 # no rollback step. The account comes from a variable, not a secret, so that
 # GitHub does not mask it in the logs.
+#
+# v2.1: the secrets it reads are declared, so a caller passes them by name
+# (see README.md) instead of "secrets: inherit".
 name: deploy
 
 on:
@@ -75,6 +78,25 @@ on:
           otherwise fails. Not used with health-url.
         type: string
         default: ''
+    # Declared since v2.1, so that a caller can pass only these instead of
+    # "secrets: inherit", which gives every secret of the repository and of
+    # the organization. A caller that still inherits keeps working.
+    secrets:
+      ACRUSERNAME_DOKCERHUB:
+        description: Docker Hub account
+        required: true
+      ACRUSERPASSWORD_DOKCERHUB:
+        description: Docker Hub token
+        required: true
+      AWS_HOST:
+        description: Address of the production server
+        required: true
+      VARIAMOS_AWS_PEM:
+        description: >-
+          Deploy key of the calling repository. Not passed: it is read from
+          the "production" environment of the repository, which GitHub uses
+          before any value passed by the caller.
+        required: false
 
 permissions:
   contents: read
