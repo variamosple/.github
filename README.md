@@ -23,14 +23,24 @@ on:
 
 jobs:
   deploy:
-    uses: variamosple/.github/.github/workflows/deploy.yml@v2
+    # The commit of the tag v2.1 (git ls-remote https://github.com/variamosple/.github v2.1)
+    uses: variamosple/.github/.github/workflows/deploy.yml@COMMIT_SHA # v2.1
     with:
       image: vms_language_reviews          # image name on Docker Hub
       service: vmslanguagereviewsaws       # service name in the production compose file
       health-url: https://app.variamos.com/vms_language_reviews/health
       health-name: vms_language_reviews
-    secrets: inherit
+    secrets:
+      ACRUSERNAME_DOKCERHUB: ${{ secrets.ACRUSERNAME_DOKCERHUB }}
+      ACRUSERPASSWORD_DOKCERHUB: ${{ secrets.ACRUSERPASSWORD_DOKCERHUB }}
+      AWS_HOST: ${{ secrets.AWS_HOST }}
 ```
+
+Pass these three secrets by name rather than `secrets: inherit`, which gives
+the workflow every secret of the repository and of the organization. The
+deploy key is not passed: the workflow reads it from the `production`
+environment of the repository. Name the workflow by its commit rather than by
+a tag, which can be moved.
 
 The workflow runs in the context of the calling repository: it reads that
 repository's secrets and variables, and its `production` environment (created
@@ -89,7 +99,9 @@ Example for a frontend that reads its settings at build time:
 ### Secrets and variables used
 
 Read from the calling repository, its `production` environment or the
-organization:
+organization. Since v2.1, the secrets are declared in `workflow_call`: the
+caller passes `ACRUSERNAME_DOKCERHUB`, `ACRUSERPASSWORD_DOKCERHUB` and
+`AWS_HOST` by name; `VARIAMOS_AWS_PEM` comes from the environment.
 
 - `vars.ACR_DOKCERHUB`, `secrets.ACRUSERNAME_DOKCERHUB`,
   `secrets.ACRUSERPASSWORD_DOKCERHUB`: Docker Hub;
@@ -110,7 +122,8 @@ organization:
 
 | Tag | Connection | Rollback |
 |---|---|---|
-| `v2` | Deploy key of the repository, one call to `bin/deploy SERVICE`, host key checked | By `bin/deploy` on the server |
+| `v2.1` | As `v2`; the secrets it reads are declared, so a caller passes them by name | By `bin/deploy` on the server |
+| `v2` (`0e594cf`) | Deploy key of the repository, one call to `bin/deploy SERVICE`, host key checked; secrets only through `secrets: inherit` | By `bin/deploy` on the server |
 | `v1` (`e312116`, frozen) | `appleboy/ssh-action` with `AWS_USERNAME`, no host key check; with a deploy key, the forced command replaces its script | A second SSH call after a failed public check (with a deploy key, it only runs `deploy SERVICE` again and wrongly says "Rolled back") |
 
 The inputs are the same. A caller moves from `v1` to `v2` by changing
@@ -118,6 +131,10 @@ The inputs are the same. A caller moves from `v1` to `v2` by changing
 `VARIAMOS_SSH_KNOWN_HOSTS`. `v1` is not moved any more; it is removed when no
 repository uses it.
 
-A compatible change of `v2` is first tried from one repository with
-`@<branch>`, then the `v2` tag is moved. A change that breaks the inputs or
-what a caller must set gets a new major tag (`v3`).
+A caller moves from `v2` to `v2.1` by naming its commit and passing the
+three secrets by name; a caller that keeps `secrets: inherit` works with both.
+`v2` is not moved: since `v2.1`, a compatible change gets a new minor tag
+rather than moving an existing one, so that a tag always names the same code.
+Before `v2.1`, a compatible change of `v2` was first tried from one
+repository with `@<branch>`, then the `v2` tag was moved. A change that
+breaks the inputs or what a caller must set gets a new major tag (`v3`).
