@@ -18,6 +18,14 @@
 #
 # v2.1: the secrets it reads are declared, so a caller passes them by name
 # (see README.md) instead of "secrets: inherit".
+#
+# v2.2: the image is deployed by its digest, read at the push and sent to
+# bin/deploy on standard input (@image=sha256:...), not by the tag :main
+# that anyone holding the registry token can move. Build arguments may be
+# passed (build-args). A repository may also
+# send the values of its application layer (secret DEPLOY_VALUES), checked
+# before the build. Needs the bin/deploy of variamos_server that reads the
+# @image line (EV-140); an older one refuses it and changes nothing.
 name: deploy
 
 on:
@@ -39,6 +47,13 @@ on:
         description: Path of the Dockerfile
         type: string
         default: ./Dockerfile
+      build-args:
+        description: >-
+          Since v2.2. Build arguments, one NAME=value per line (for example
+          the commit, from the github context of the caller, for a /health
+          that gives it). Not for secrets: they stay in the image history.
+        type: string
+        default: ''
       build-env:
         description: >-
           Lines NAME=value written to .env before the build, for the frontends
@@ -98,6 +113,16 @@ on:
           sets that environment and gets its value. Not passed, it is an
           empty string, without error.
         required: false
+      DEPLOY_VALUES:
+        description: >-
+          Since v2.2. Values of the application layer of the service
+          (env/SERVICE.env.example of variamos_server), one per line: the
+          name, "=", then the value through the toJSON function of GitHub,
+          which keeps a value on several lines on one line (see README.md). An empty value fails
+          the run before the build; a name the server does not accept fails
+          on the server, before anything changes there. Empty: no value is
+          sent and the server keeps its own.
+        required: false
 
 permissions:
   contents: read
@@ -122,6 +147,8 @@ jobs:
           HEALTH_URL: ${{ inputs.health-url }}
           HEALTH_NAME: ${{ inputs.health-name }}
           PAGE_URL: ${{ inputs.page-url }}
+          DEPLOY_VALUES: ${{ secrets.DEPLOY_VALUES }}
+          SSH_USER: ${{ vars.VARIAMOS_DEPLOY_USER || 'deploy' }}
         run: |
           # The service name is written into the commands run on the server.
           [[ "$SERVICE" =~ ^[a-z0-9_-]+$ ]] || { echo "::error::service must match [a-z0-9_-]+"; exit 1; }
@@ -136,8 +163,40 @@ jobs:
           if [[ -n "$PAGE_URL" && ! "$PAGE_URL" =~ ^https://[^/]+/ ]]; then
             echo "::error::page-url must start with https://<host>/"; exit 1
           fi
+          # The values are checked before anything is built or published:
+          # a missing GitHub secret or variable stops the run here. Names
+          # only in the log, never a value.
+          if [[ -n "${DEPLOY_VALUES//[[:space:]]/}" ]]; then
+            # Only the deploy account has the forced command: with another
+            # one, the values would reach whatever command it allows
+            if [[ "$SSH_USER" != deploy ]]; then
+              echo "::error::DEPLOY_VALUES is only sent to the deploy account"; exit 1
+            fi
+            names=(); bad=(); empty=(); i=0
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              i=$((i + 1))
+              [[ -z "${line//[[:space:]]/}" ]] && continue
+              if [[ ! "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+                bad+=("line $i is not NAME=<JSON string>"); continue
+              fi
+              name=${BASH_REMATCH[1]}
+              if [[ " ${names[*]} " == *" $name "* ]]; then bad+=("$name twice"); continue; fi
+              names+=("$name")
+              if ! jq -e 'type == "string"' <<<"${BASH_REMATCH[2]}" >/dev/null 2>&1; then
+                bad+=("$name is not a JSON string (toJSON missing?)")
+              elif jq -e 'length == 0' <<<"${BASH_REMATCH[2]}" >/dev/null; then
+                empty+=("$name")
+              fi
+            done <<<"$DEPLOY_VALUES"
+            for b in "${bad[@]}"; do echo "::error::DEPLOY_VALUES: $b"; done
+            if (( ${#empty[@]} )); then
+              echo "::error::no GitHub value for: ${empty[*]}; nothing is built or deployed"
+            fi
+            (( ${#bad[@]} + ${#empty[@]} == 0 )) || exit 1
+            echo "Values to send: ${names[*]}"
+          fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Write the build settings
         if: inputs.build-env != ''
@@ -175,6 +234,7 @@ jobs:
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
+          build-args: ${{ inputs.build-args }}
           load: true
           tags: image-to-check
 
@@ -222,12 +282,22 @@ jobs:
           fi
           exit 0
 
+      # The digest given by the registry names this image for good: the
+      # server deploys it, whatever :main points to by then.
       - name: Publish the image
         env:
           IMAGE: ${{ vars.ACR_DOKCERHUB }}/${{ secrets.ACRUSERNAME_DOKCERHUB }}/${{ inputs.image }}:main
         run: |
+          set -o pipefail
           docker tag image-to-check "$IMAGE"
-          docker push "$IMAGE"
+          docker push "$IMAGE" | tee push.log
+          digest=$(grep -oE 'digest: sha256:[0-9a-f]{64}' push.log | tail -n 1 | cut -d' ' -f2)
+          rm -f push.log
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no digest in the output of docker push"; exit 1
+          fi
+          echo "IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "Published $IMAGE_NAME@$digest"
 
       - name: Record the deployment start
         run: echo "DEPLOY_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -247,6 +317,7 @@ jobs:
           SSH_USER: ${{ vars.VARIAMOS_DEPLOY_USER || 'deploy' }}
           # Public host key of the server ("type key", one per line)
           SSH_HOST_KEY: ${{ vars.VARIAMOS_SSH_KNOWN_HOSTS }}
+          DEPLOY_VALUES: ${{ secrets.DEPLOY_VALUES }}
         run: |
           set -uo pipefail
           if [[ ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
@@ -266,19 +337,34 @@ jobs:
           while IFS= read -r line; do
             if [ -n "${line// }" ]; then printf 'variamos-production %s\n' "$line"; fi
           done <<<"$SSH_HOST_KEY" > "$d/known_hosts"
-          echo "Deploying $SERVICE as $SSH_USER"
-          # Empty input, closed at once: bin/deploy reads its values on standard
-          # input and would wait for them otherwise (ADR-0087 of the project)
+          # Standard input of bin/deploy, complete before the call and closed
+          # at its end: the digest of the image published above, then each
+          # value in base64 (several lines, quotes and $ arrive as is). The
+          # values were checked in "Check the inputs".
+          if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no digest of the published image"; exit 1
+          fi
+          printf '@image=%s\n' "$IMAGE_DIGEST" > "$d/input"
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+            name=${BASH_REMATCH[1]}
+            if ! b64=$(jq -j . <<<"${BASH_REMATCH[2]}" | base64 -w0) || [ -z "$b64" ]; then
+              echo "::error::DEPLOY_VALUES: $name could not be encoded; nothing is deployed"; exit 1
+            fi
+            printf '%s:base64=%s\n' "$name" "$b64" >> "$d/input"
+          done <<<"$DEPLOY_VALUES"
+          echo "Deploying $SERVICE as $SSH_USER, image $IMAGE_DIGEST"
           rc=0
           ssh -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o ConnectTimeout=30 -o ServerAliveInterval=30 \
             -o HostKeyAlias=variamos-production \
             -o UserKnownHostsFile="$d/known_hosts" -o StrictHostKeyChecking=yes \
-            "$SSH_USER@$SSH_HOST" sudo /opt/variamos/bin/deploy "$SERVICE" </dev/null || rc=$?
+            "$SSH_USER@$SSH_HOST" sudo /opt/variamos/bin/deploy "$SERVICE" <"$d/input" || rc=$?
           case "$rc" in
             0) ;;
             1) echo "::error::bin/deploy failed (its line above says why); when the new version was not healthy, it put the previous image back" ;;
-            2) echo "::error::bin/deploy refused to deploy $SERVICE: nothing changed on the server" ;;
+            2) echo "::error::bin/deploy refused to deploy $SERVICE (its line above says why; a server without the @image line of v2.2 refuses it): nothing changed on the server" ;;
             255) echo "::error::the SSH connection failed (deploy key, host key or address): nothing changed on the server" ;;
             *) echo "::error::bin/deploy ended with code $rc" ;;
           esac
