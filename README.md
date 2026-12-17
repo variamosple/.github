@@ -24,8 +24,8 @@ on:
 
 jobs:
   deploy:
-    # The commit of the tag v2.2 (git ls-remote https://github.com/variamosple/.github v2.2)
-    uses: variamosple/.github/.github/workflows/deploy.yml@COMMIT_SHA # v2.2
+    # The commit of the tag v2.3 (git ls-remote https://github.com/variamosple/.github v2.3)
+    uses: variamosple/.github/.github/workflows/deploy.yml@COMMIT_SHA # v2.3
     with:
       image: vms_language_reviews          # image name on Docker Hub
       service: vmslanguagereviewsaws       # service name in the production compose file
