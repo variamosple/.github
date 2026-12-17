@@ -11,9 +11,9 @@ on:
 
 jobs:
   deploy:
-    # Better: the commit of the tag v2.2 instead of the tag, which can move
-    # (git ls-remote https://github.com/variamosple/.github v2.2)
-    uses: variamosple/.github/.github/workflows/deploy.yml@v2.2
+    # The commit of the tag v2.3 rather than the tag, which can be moved
+    # (git ls-remote https://github.com/variamosple/.github v2.3)
+    uses: variamosple/.github/.github/workflows/deploy.yml@ebf0e29519d4749f1602cc6c4e0f7dca41fcfe07 # v2.3
     with:
       # Image name on Docker Hub, without registry, account or tag
       image: CHANGE_ME
