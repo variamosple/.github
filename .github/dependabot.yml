@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # The actions of the shared workflows are pinned by full commit SHA with a
+  # version comment: each minor and patch release comes in one weekly pull
+  # request
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        update-types: ["minor", "patch"]

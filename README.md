@@ -7,6 +7,7 @@ Shared GitHub Actions workflows of the VariaMos organization.
 | `.github/workflows/deploy.yml` | Reusable deployment workflow: build, check, publish and deploy one service |
 | `.github/workflows/stryker.yml` | Reusable mutation testing (Stryker), score published as a commit status |
 | `.github/workflows/npm-package-ci.yml` | Reusable checks of the npm packages (`variamos_components`, `variamos_security`) |
+| `.github/dependabot.yml` | Weekly updates of the actions named by their commit, minor and patch releases in one pull request |
 | `workflow-templates/deploy.yml` | Starter workflow that calls the deployment, offered in "Actions > New workflow" of every repository |
 
 ## Deploy a service
@@ -148,6 +149,7 @@ caller passes `ACRUSERNAME_DOKCERHUB`, `ACRUSERPASSWORD_DOKCERHUB`,
 
 | Tag | Connection | Rollback |
 |---|---|---|
+| `v2.3` | As `v2.2` (`deploy.yml` unchanged); the actions of `stryker.yml` and `npm-package-ci.yml` named by their commit too | By `bin/deploy` on the server |
 | `v2.2` | As `v2.1`; the image is deployed by the digest read at the push, values may be sent (`DEPLOY_VALUES`), build arguments (`build-args`), `actions/checkout` named by its commit. Needs the `bin/deploy` of `variamos_server` that reads the `@image` line: an older one refuses it (exit code 2, nothing changed) | By `bin/deploy` on the server |
 | `v2.1` | As `v2`; the secrets it reads are declared, so a caller passes them by name | By `bin/deploy` on the server |
 | `v2` (`0e594cf`) | Deploy key of the repository, one call to `bin/deploy SERVICE`, host key checked; secrets only through `secrets: inherit` | By `bin/deploy` on the server |
@@ -162,6 +164,9 @@ A caller moves from `v2` to `v2.1` by naming its commit and passing the
 four secrets by name; a caller that keeps `secrets: inherit` works with both.
 A caller moves from `v2.1` to `v2.2` by naming the commit of `v2.2`, nothing
 else; it may then pass `DEPLOY_VALUES`.
+A caller of `stryker.yml` or `npm-package-ci.yml` moves from `v2` to `v2.3`
+by naming the commit of `v2.3`, nothing else: these two workflows are the
+same, only their actions are named by their commit.
 `v2` is not moved: since `v2.1`, a compatible change gets a new minor tag
 rather than moving an existing one, so that a tag always names the same code.
 Before `v2.1`, a compatible change of `v2` was first tried from one
