@@ -153,12 +153,11 @@ caller passes `ACRUSERNAME_DOKCERHUB`, `ACRUSERPASSWORD_DOKCERHUB`,
 | `v2.2` | As `v2.1`; the image is deployed by the digest read at the push, values may be sent (`DEPLOY_VALUES`), build arguments (`build-args`), `actions/checkout` named by its commit. Needs the `bin/deploy` of `variamos_server` that reads the `@image` line: an older one refuses it (exit code 2, nothing changed) | By `bin/deploy` on the server |
 | `v2.1` | As `v2`; the secrets it reads are declared, so a caller passes them by name | By `bin/deploy` on the server |
 | `v2` (`0e594cf`) | Deploy key of the repository, one call to `bin/deploy SERVICE`, host key checked; secrets only through `secrets: inherit` | By `bin/deploy` on the server |
-| `v1` (`e312116`, frozen) | `appleboy/ssh-action` with `AWS_USERNAME`, no host key check; with a deploy key, the forced command replaces its script | A second SSH call after a failed public check (with a deploy key, it only runs `deploy SERVICE` again and wrongly says "Rolled back") |
 
-The inputs are the same. A caller moves from `v1` to `v2` by changing
-`@v1` into `@v2`, once its deploy key is set and the organization has
-`VARIAMOS_SSH_KNOWN_HOSTS`. `v1` is not moved any more; it is removed when no
-repository uses it.
+`v1` (`e312116`: `appleboy/ssh-action` with `AWS_USERNAME`, no host key
+check) was removed on 2026-12-21: no repository called it any more, and the
+shared key it signed in with was removed from the server the same day. A
+call to `@v1` now fails before running anything.
 
 A caller moves from `v2` to `v2.1` by naming its commit and passing the
 four secrets by name; a caller that keeps `secrets: inherit` works with both.
